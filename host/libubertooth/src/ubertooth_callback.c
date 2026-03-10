@@ -27,6 +27,26 @@
 
 #include "ubertooth_callback.h"
 
+
+
+
+#define BT_PACKET_TYPE_NULL  0
+#define BT_PACKET_TYPE_POLL  1
+#define BT_PACKET_TYPE_FHS   2
+#define BT_PACKET_TYPE_DM1   3
+#define BT_PACKET_TYPE_DH1   4
+#define BT_PACKET_TYPE_HV1 	 5
+#define BT_PACKET_TYPE_HV2 	 6 
+#define BT_PACKET_TYPE_HV3 	 7
+#define BT_PACKET_TYPE_DV 	 8
+#define BT_PACKET_TYPE_AUX1  9
+#define BT_PACKET_TYPE_DM3   10
+#define BT_PACKET_TYPE_DH3   11
+#define BT_PACKET_TYPE_EV4   12
+#define BT_PACKET_TYPE_EV5   13
+#define BT_PACKET_TYPE_DM5   14
+#define BT_PACKET_TYPE_DH5   15
+
 extern unsigned int packet_counter_max;
 
 static int8_t cc2400_rssi_to_dbm( const int8_t rssi )
@@ -489,7 +509,9 @@ void cb_rx(ubertooth_t* ut, void* args)
 	if (pn) {
 		lap = btbb_piconet_get_flag(pn, BTBB_LAP_VALID) ? btbb_piconet_get_lap(pn) : LAP_ANY;
 		uap = btbb_piconet_get_flag(pn, BTBB_UAP_VALID) ? btbb_piconet_get_uap(pn) : UAP_ANY;
+		//printf("looking for LAP %06x UAP %02x\n", lap, uap);
 	}
+	
 
 	/* Pass packet-pointer-pointer so that
 	 * packet can be created in libbtbb. */
@@ -515,8 +537,9 @@ void cb_rx(ubertooth_t* ut, void* args)
 	 * not overwrite. Otherwise, get current time. */
 	if (infile == NULL)
 		systime = time(NULL);
-
-	printf("systime=%u ch=%2d LAP=%06x err=%u clkn=%u clk_offset=%u s=%d n=%d snr=%d\n",
+	
+	if (pn) {
+	    printf("systime=%u ch=%2d LAP=%06x err=%u clkn=%u clk_offset=%u s=%d n=%d snr=%d\n",
 	       (uint32_t)time(NULL),
 	       btbb_packet_get_channel(pkt),
 	       btbb_packet_get_lap(pkt),
@@ -527,7 +550,7 @@ void cb_rx(ubertooth_t* ut, void* args)
 	       noise_level,
 	       snr
 	);
-
+	}
 	/* calibrate Ubertooth clock such that the first bit of the AC
 	 * arrives CLK_TUNE_TIME after the rising edge of CLKN */
 	if (pn != NULL && infile == NULL) {
@@ -585,9 +608,62 @@ void cb_rx(ubertooth_t* ut, void* args)
 		fwrite(rx, sizeof(usb_pkt_rx), 1, dumpfile);
 		fflush(dumpfile);
 	}
+	if (!pn){
+		pn = get_piconet(btbb_packet_get_lap(pkt));
+		r = btbb_process_packet(pkt, pn);
+		uint8_t uap = 0xFF;
+		if (pn && btbb_piconet_get_flag(pn, BTBB_UAP_VALID)) {
+    
+    		uap = btbb_piconet_get_uap(pn);
+    		btbb_packet_set_uap(pkt, uap);
+			if (btbb_piconet_get_flag(pn, BTBB_CLK27_VALID))
+			{
+				printf("reset CLK1-27\n");
+				btbb_init_hop_reversal(0, pn);
 
+				//btbb_piconet_set_flag(pn,BTBB_CLK27_VALID,0);
+			}
+    		try_hop(pkt, pn); //decode packet
+	
+    		if (btbb_header_present(pkt) && btbb_piconet_get_flag(pn, BTBB_CLK6_VALID)) {
+        		// no clock flags needed - header only needs UAP
+        		//if (btbb_decode_header(pkt)) {
+            	uint8_t packet_type = btbb_packet_get_type(pkt);
+            
+            	switch(packet_type) {
+                	case BT_PACKET_TYPE_POLL:
+                    	printf("  --> MASTER (POLL)\n");
+                    	break;
+                	case BT_PACKET_TYPE_NULL:
+                    	printf("  --> SLAVE  (NULL)\n");
+                    	break;
+                	default:
+                    	printf("  --> type=%d\n", packet_type);
+                    	break;
+            	}
+        //} else {
+        //    printf("  header decode failed\n");
+        //}
+    		}
+		}
+		printf("systime=%u ch=%2d UAP=%02x LAP=%06x err=%u clkn=%u clk_offset=%u s=%d n=%d snr=%d\n",
+	       (uint32_t)time(NULL),
+	       btbb_packet_get_channel(pkt),
+	       uap,
+	       btbb_packet_get_lap(pkt),
+	       btbb_packet_get_ac_errors(pkt),
+	       clkn,
+	       clk_offset,
+	       signal_level,
+	       noise_level,
+	       snr
+	);
+	}
 	r = btbb_process_packet(pkt, pn);
-
+	
+	
+	
+		
 	/* Dump to PCAP/PCAPNG if specified */
 	if (ut->h_pcap_bredr) {
 		btbb_pcap_append_packet(ut->h_pcap_bredr, nowns,
