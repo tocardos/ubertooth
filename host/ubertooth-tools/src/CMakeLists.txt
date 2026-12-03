@@ -67,16 +67,35 @@ if( USE_BLUEZ AND NOT ${LIBBLUETOOTH_FOUND} )
 endif()
 
 if ( ${LIBBLUETOOTH_FOUND} )
-	LIST(APPEND TOOLS ubertooth-follow ubertooth-scan)
+	LIST(APPEND TOOLS ubertooth-follow ubertooth-scan ubertooth-newscan)
 	include_directories(${LIBBLUETOOTH_INCLUDE_DIR})
 	LIST(APPEND TOOLS_LINK_LIBS ${LIBBLUETOOTH_LIBRARIES})
+
+	# ubertooth-newscan streams live LAP/UAP/name discovery over a ZMQ
+	# PUB socket (-Z <endpoint>) -- only this tool needs libzmq, so it's
+	# looked up here rather than added to the shared TOOLS_LINK_LIBS.
+	find_package(PkgConfig REQUIRED)
+	pkg_check_modules(ZMQ REQUIRED libzmq)
 endif()
+
+find_package(Threads REQUIRED)
 
 foreach(tool ${TOOLS})
 	add_executable(${tool} ${tool}.c)
 	target_link_libraries(${tool} ${TOOLS_LINK_LIBS})
 	install(TARGETS ${tool} RUNTIME DESTINATION ${INSTALL_DEFAULT_BINDIR})
 endforeach(tool)
+
+# ubertooth-newscan runs HCI inquiries on a background thread so passive
+# sniffing is never blocked -- needs pthread. It also streams discovery
+# events live over a ZMQ PUB socket (-Z <endpoint>) -- needs libzmq.
+if (TARGET ubertooth-newscan)
+	target_link_libraries(ubertooth-newscan Threads::Threads)
+	target_include_directories(ubertooth-newscan PRIVATE ${ZMQ_INCLUDE_DIRS})
+	target_link_directories(ubertooth-newscan PRIVATE ${ZMQ_LIBRARY_DIRS})
+	target_link_libraries(ubertooth-newscan ${ZMQ_LIBRARIES})
+	target_compile_options(ubertooth-newscan PRIVATE ${ZMQ_CFLAGS_OTHER})
+endif()
 
 # ubertooth-debug is special because of the extra source file
 add_executable(ubertooth-debug ubertooth-debug.c cc2400.c arglist.c)

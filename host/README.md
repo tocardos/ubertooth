@@ -27,6 +27,11 @@ http://www.tcpdump.org or can be found in your OS's package repository.
 
 Building
 --------
+
+to compile newscan we need to install the following library.
+
+$ sudo apt-get install libczmq-dev
+
 Build the library and tools using the following steps:
 ```
 $ mkdir build
