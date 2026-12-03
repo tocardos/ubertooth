@@ -130,7 +130,9 @@ static int8_t cc2400_rssi_to_dbm( const int8_t rssi )
 /* Ignore packets with a SNR lower than this in order to reduce
  * processor load.  TODO: this should be a command line parameter. */
 
-static int8_t rssi_history[NUM_BREDR_CHANNELS][RSSI_HISTORY_LEN] = {{INT8_MIN}};
+
+static int8_t rssi_history[NUM_BREDR_CHANNELS][RSSI_HISTORY_LEN];
+
 
 static void determine_signal_and_noise( usb_pkt_rx *rx, int8_t * sig, int8_t * noise )
 {
@@ -673,7 +675,7 @@ static void zmq_publish_packet(piconet_entry_t *e, btbb_packet *pkt,
                  rssi_valid ? (double)m->signal_dbm : -100.0,
                  rssi_valid ? (double)m->snr_db : 0.0,   /* optional: real SNR */
                  cfo_hz, cfo_diff_valid ? cfo_diff_hz : 0.0,
-                 pdu_len, pdu_hex, name,
+                 pdu_len, pdu_hex, esc_name,
                  type, bb_packet_type_name(type), btbb_packet_get_lt_addr(pkt),
                  btbb_packet_get_clkn(pkt), btbb_packet_get_ac_errors(pkt),
                  rssi_valid, cfo_valid, crc_ok);
@@ -708,79 +710,7 @@ static void zmq_publish_packet(piconet_entry_t *e, btbb_packet *pkt,
 
     zmq_publish(json);
 }
-#ifdef TOTO
-static void zmq_publish_packet(piconet_entry_t *e, btbb_packet *pkt,
-                               const usb_pkt_rx *rx, int role_num,
-                               double cfo_hz, double cfo_diff_hz,
-                               int cfo_diff_valid, const char *name)
-{
-	char pdu_hex[2048];
-	char esc_name[512];
-	char json[4096];
-	int uap_valid = btbb_piconet_get_flag(e->pn, BTBB_UAP_VALID);
-	int rssi_valid = rx->rssi_count != 0;
-	int cfo_valid = (rx->reserved[1] == 0xA5);
-	int crc_ok = btbb_packet_get_flag(pkt, BTBB_CRC_CORRECT);
-	uint8_t type = btbb_packet_get_type(pkt);
-	uint8_t header_flags = btbb_packet_get_header_flags(pkt);
-	size_t pdu_len = 0;
 
-	if (btbb_header_present(pkt) &&
-	    btbb_piconet_get_flag(e->pn, BTBB_CLK6_VALID)) {
-		(void)btbb_decode_payload(pkt);
-		pdu_len = packet_payload_hex(pkt, pdu_hex, sizeof(pdu_hex));
-	} else {
-		pdu_hex[0] = '\0';
-	}
-
-	json_escape(name ? name : "", esc_name, sizeof(esc_name));
-
-	/* Keep the original radar.js fields and add useful optional fields.
-	 * pkt_flag is the Bluetooth FLOW/ARQN/SEQN header flags.
-	 * snr_db remains 0 because this path has no calibrated SNR measurement. */
-	if (uap_valid) {
-		snprintf(json, sizeof(json),
-		         "{\"lap\":%u,\"uap\":%u,\"channel\":%u,"
-		         "\"pkt_flag\":%u,\"role\":%d,"
-		         "\"rssi_dbm\":%.3f,\"snr_db\":0.000,"
-		         "\"cfo_hz\":%.3f,\"cfo_diff_hz\":%.3f,"
-		         "\"pdu_len\":%zu,\"pdu_hex\":\"%s\","
-		         "\"name\":\"%s\","
-		         "\"pkt_type\":%u,\"pkt_type_name\":\"%s\","
-		         "\"lt_addr\":%u,\"clk\":%u,\"ac_errors\":%u,"
-		         "\"rssi_valid\":%d,\"cfo_valid\":%d,\"crc_ok\":%d}",
-		         e->lap & 0xFFFFFF, btbb_piconet_get_uap(e->pn),
-		         btbb_packet_get_channel(pkt), header_flags, role_num,
-		         rssi_valid ? (double)rx->rssi_max : -100.0,
-		         cfo_hz, cfo_diff_valid ? cfo_diff_hz : 0.0,
-		         pdu_len, pdu_hex, esc_name,
-		         type, bb_packet_type_name(type), btbb_packet_get_lt_addr(pkt),
-		         btbb_packet_get_clkn(pkt), btbb_packet_get_ac_errors(pkt),
-		         rssi_valid, cfo_valid, crc_ok);
-	} else {
-		snprintf(json, sizeof(json),
-		         "{\"lap\":%u,\"uap\":null,\"channel\":%u,"
-		         "\"pkt_flag\":%u,\"role\":%d,"
-		         "\"rssi_dbm\":%.3f,\"snr_db\":0.000,"
-		         "\"cfo_hz\":%.3f,\"cfo_diff_hz\":%.3f,"
-		         "\"pdu_len\":%zu,\"pdu_hex\":\"%s\","
-		         "\"name\":\"%s\","
-		         "\"pkt_type\":%u,\"pkt_type_name\":\"%s\","
-		         "\"lt_addr\":%u,\"clk\":%u,\"ac_errors\":%u,"
-		         "\"rssi_valid\":%d,\"cfo_valid\":%d,\"crc_ok\":%d}",
-		         e->lap & 0xFFFFFF, btbb_packet_get_channel(pkt),
-		         header_flags, role_num,
-		         rssi_valid ? (double)rx->rssi_max : -100.0,
-		         cfo_hz, cfo_diff_valid ? cfo_diff_hz : 0.0,
-		         pdu_len, pdu_hex, esc_name,
-		         type, bb_packet_type_name(type), btbb_packet_get_lt_addr(pkt),
-		         btbb_packet_get_clkn(pkt), btbb_packet_get_ac_errors(pkt),
-		         rssi_valid, cfo_valid, crc_ok);
-	}
-
-	zmq_publish(json);
-}
-#endif
 
 static void print_summary(void)
 {
@@ -882,9 +812,11 @@ static void toggle_inquiry(int signum)
 {
 	(void) signum;
 	inquiry_enabled = !inquiry_enabled;
-	fprintf(stderr, "\n[ubertooth-newscan] inquiry %s\n",
-	        inquiry_enabled ? "ENABLED" : "DISABLED (bypass)");
-	fflush(stderr);
+    static const char m[] = "\n[ubertooth-newscan] inquiry toggled\n";
+    write(STDERR_FILENO, m, sizeof(m)-1);
+	//fprintf(stderr, "\n[ubertooth-newscan] inquiry %s\n",
+	//        inquiry_enabled ? "ENABLED" : "DISABLED (bypass)");
+	//fflush(stderr);
 }
 
 static void usage(void)
@@ -905,10 +837,11 @@ static void usage(void)
 	printf("\t-b <hciX>        local Bluetooth device to use for inquiry [hci0]\n");
 	printf("\t-U <0-7>         Ubertooth device to use\n");
 	printf("\t-Z <endpoint>    publish live packet JSON plus discovery/name/summary\n");
+    printf("\t                 events on a ZMQ PUB socket bound to <endpoint>, e.g.\n");
+	printf("\t                 -Z tcp://*:5555 . Off by default.\n");
 	printf("\t-q <file.pcap>    capture decoded BR/EDR packets to PCAP\n");
 	printf("\t                 (same libbtbb format as ubertooth-rx -q)\n");
-	printf("\t                 events on a ZMQ PUB socket bound to <endpoint>, e.g.\n");
-	printf("\t                 -Z tcp://*:5555 . Off by default.\n");
+	
 	printf("\n");
 	printf("Notes:\n");
 	printf("\tExtended per-device info (LMP version, features, manufacturer,\n");
@@ -1050,8 +983,10 @@ static void extra_info(int dd, int dev_id, bdaddr_t *bdaddr)
 static void print_name_and_class(int dev_handle, int dev_id, bdaddr_t *bdaddr,
                                   const char *printable_addr)
 {
-	char name[248] = { 0 };
-	int got_name = hci_read_remote_name(dev_handle, bdaddr, sizeof(name), name, 0) == 0;
+    // adding string ending char
+	char name[249] = { 0 };
+    name[sizeof(name)-1] = '\0';
+	int got_name = hci_read_remote_name(dev_handle, bdaddr, sizeof(name), name, 25000 ) == 0;
 	if (!got_name)
 		strcpy(name, "[unknown]");
 
@@ -1154,8 +1089,8 @@ static void analyze_br_packet(piconet_entry_t *e, btbb_packet *pkt,
 		uint32_t master_clk1 =
 			(btbb_packet_get_clkn(pkt) +
 			 (uint32_t)btbb_piconet_get_clk_offset(e->pn)) & 0x3fffffff;
-		//if ((master_clk1 & 2) == 0) {
-		if ((master_clk1 & 1) == 0) {
+		if ((master_clk1 & 2) == 0) {
+		//if ((master_clk1 & 1) == 0) {
 			role = "MASTER";
 			role_num = 1;
 		} else {
@@ -1214,89 +1149,7 @@ static void analyze_br_packet(piconet_entry_t *e, btbb_packet *pkt,
 		printf("PKTCLASS\tLAP=%06X\t%s\tBROADCAST_LT_ADDR\n",
 		       e->lap & 0xFFFFFF, bb_packet_type_name(type));
 }
-#ifdef TOTO
 
-static void analyze_br_packet(piconet_entry_t *e, btbb_packet *pkt,
-                              const usb_pkt_rx *rx)
-{
-	uint8_t type = btbb_packet_get_type(pkt);
-	uint8_t lt = btbb_packet_get_lt_addr(pkt);
-	const char *role = "UNKNOWN";
-	int role_num = 0;
-	int rssi_valid = rx->rssi_count != 0;
-	//int rssi = (int)rx->rssi_avg;
-	int rssi = (int)rx->rssi_max;
-	int cfo_valid = (rx->reserved[1] == 0xA5);
-	int cfo_raw = (int)(int8_t)rx->reserved[0];
-	double cfo_hz = cfo_valid ? (double)cfo_raw * 5200.0 : 0.0;
-	double cfo_diff_hz = 0.0;
-	int cfo_diff_valid = 0;
-	char name[249];
-
-	if (btbb_piconet_get_flag(e->pn, BTBB_CLK6_VALID)) {
-		uint32_t master_clk1 =
-			(btbb_packet_get_clkn(pkt) +
-			 (uint32_t)btbb_piconet_get_clk_offset(e->pn)) & 0x3fffffff;
-		if ((master_clk1 & 1) == 0) {
-			role = "MASTER";
-			role_num = 1;
-		} else {
-			role = "SLAVE";
-			role_num = 2;
-		}
-	}
-
-	if (rssi_valid) {
-		if (role_num == 1)
-			role_stats_add(&e->master, rssi);
-		else if (role_num == 2 && lt < BB_MAX_LT_ADDR)
-			role_stats_add(&e->slave[lt], rssi);
-		else
-			e->unknown_role_packets++;
-	}
-
-	if (cfo_valid) {
-		if (role_num == 1) {
-			role_stats_add_cfo(&e->master, cfo_raw);
-			e->master_cfo_valid = 1;
-			e->master_cfo_raw = cfo_raw;
-		} else if (role_num == 2 && lt < BB_MAX_LT_ADDR) {
-			role_stats_add_cfo(&e->slave[lt], cfo_raw);
-			e->slave_cfo_valid = 1;
-			e->slave_cfo_raw = cfo_raw;
-			e->last_slave_lt = lt;
-		}
-	}
-
-	if (e->master_cfo_valid && e->slave_cfo_valid) {
-		cfo_diff_hz = ((double)e->master_cfo_raw -
-		               (double)e->slave_cfo_raw) * 5200.0;
-		cfo_diff_valid = 1;
-	}
-
-	if (btbb_piconet_get_flag(e->pn, BTBB_UAP_VALID))
-		get_name_for_device(e->lap, btbb_piconet_get_uap(e->pn),
-		                    name, sizeof(name));
-	else
-		name[0] = '\0';
-
-	printf("PKT\tLAP=%06X\ttype=%s\tlt=%u\trole=%s\tch=%u\tclk=%08X\t",
-	       e->lap & 0xFFFFFF, bb_packet_type_name(type), lt, role,
-	       btbb_packet_get_channel(pkt), btbb_packet_get_clkn(pkt));
-	if (rssi_valid) printf("rssi=%d", rssi); else printf("rssi=n/a");
-	if (cfo_valid) printf("\tcfo=%.1f_kHz", cfo_hz / 1000.0); else printf("\tcfo=n/a");
-	if (cfo_diff_valid) printf("\tdcfo=%.1f_kHz", cfo_diff_hz / 1000.0);
-	printf("\n");
-
-	if (zmq_pub)
-		zmq_publish_packet(e, pkt, rx, role_num, cfo_hz,
-		                   cfo_diff_hz, cfo_diff_valid, name);
-
-	if (lt == 0)
-		printf("PKTCLASS\tLAP=%06X\t%s\tBROADCAST_LT_ADDR\n",
-		       e->lap & 0xFFFFFF, bb_packet_type_name(type));
-}
-#endif
 static void print_role_summary(const piconet_entry_t *e)
 {
 	if (e->master.packets)
@@ -1305,7 +1158,7 @@ static void print_role_summary(const piconet_entry_t *e)
 		       role_stats_smoothed(&e->master),
 		       e->master.rssi_min, e->master.rssi_max, role_stats_cfo_khz(&e->master),
 		       e->master.cfo_samples);
-	for (int lt = 1; lt < BB_MAX_LT_ADDR; lt++) {
+	for (int lt = 0; lt < BB_MAX_LT_ADDR; lt++) {
 		const role_stats_t *s = &e->slave[lt];
 		if (s->packets)
 			printf("ROLESTAT\tLAP=%06X\tSLAVE_LT=%d\tpackets=%lu\trssi_avg=%.1f\trssi_smoothed=%.1f\trssi_min=%d\trssi_max=%d\tcfo_avg_kHz=%.1f\tcfo_samples=%lu\n",
@@ -1416,18 +1269,18 @@ static void cb_scan_track(ubertooth_t *ut, void *args)
 	 * is that we auto-create one such object per newly-heard LAP. */
 	btbb_process_packet(pkt, e->pn);
 
-if (btbb_packet_get_type(pkt) == 2) {
+if (btbb_packet_get_type(pkt) == 0) {
     int len = btbb_packet_get_payload_length(pkt);
 
-    printf("FHS_DECODED\tpayload_len=%d\n", len);
-
-    if (len > 0) {
-        char payload[256];
-
+    /* FHS payload is exactly 18 bytes. Anything else means the
+     * header/type was misdecoded (no UAP yet, false AC hit, etc). */
+    if (len == 18 && btbb_header_present(pkt)) {
+        char payload[18];
         int n = btbb_get_payload_packed(pkt, payload);
 
+        printf("FHS_DECODED\tpayload_len=%d\n", len);
         printf("FHS_PAYLOAD\t");
-        for (int i = 0; i < n; i++)
+        for (int i = 0; i < n && i < (int)sizeof(payload); i++)
             printf("%02X", (unsigned char)payload[i]);
         printf("\n");
     }
@@ -1538,6 +1391,10 @@ int main(int argc, char *argv[])
 	char *pcap_filename = NULL;
 	ubertooth_t *ut = NULL;
 
+
+    // init rssi memory
+    memset(rssi_history, INT8_MIN, sizeof(rssi_history));
+
 	while ((opt = getopt(argc, argv, "hU:t:r:d:e:xb:Z:q:")) != EOF) {
 		switch (opt) {
 		case 'U': ubertooth_device = atoi(optarg); break;
@@ -1626,6 +1483,7 @@ int main(int argc, char *argv[])
 	struct sigaction sa;
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = toggle_inquiry;
+    sa.sa_flags = SA_RESTART;
 	sigaction(SIGUSR1, &sa, NULL);
 
 	/* NOTE: no btbb_init_survey() here -- we don't use libbtbb's
@@ -1647,13 +1505,13 @@ int main(int argc, char *argv[])
 	if (timeout) ubertooth_set_timeout(ut, timeout);
 
 	r = ubertooth_bulk_init(ut);
-	if (r < 0) return r;
+	if (r < 0) { ubertooth_stop(ut); return r;} 
 
 	r = ubertooth_bulk_thread_start();
-	if (r < 0) return r;
+	if (r < 0) { ubertooth_stop(ut); return r; }
 
 	r = cmd_rx_syms(ut->devh);
-	if (r < 0) return r;
+	if (r < 0) { ubertooth_stop(ut); return r;}
 
 	pthread_t worker_tid;
 	worker_stop = 0;
